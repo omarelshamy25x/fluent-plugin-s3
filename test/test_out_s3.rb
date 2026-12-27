@@ -727,10 +727,10 @@ EOC
     pend "This test require Fluentd 1.19.0 or later which supports zstd buffer compressed." if buffer_compress == :zstd && Gem::Version.new(Fluent::VERSION) < Gem::Version.new('1.19.0')
 
     setup_mocks(true)
-    s3obj = stub(Aws::S3::Object.new(bucket_name: "test_bucket", key: "test", client: @s3_client))
-    s3obj.exists? { false }
-    s3obj.put(anything)
-    @s3_bucket.object("log/events/ts=20110102-13/events_0-#{Socket.gethostname}.parquet") { s3obj }
+    s3obj = Aws::S3::Object.new(bucket_name: "test_bucket", key: "test", client: @s3_client)
+    stub(s3obj).exists? { false }
+    mock(s3obj).put(anything).at_least(1)
+    stub(@s3_bucket).object("log/events/ts=20110102-13/events_0-#{Socket.gethostname}.parquet") { s3obj }
 
     # columnify is not installed in CI, so record what it would read
     columnify_input = nil
@@ -775,81 +775,75 @@ EOC
     FileUtils.rm_rf(buffer_path) if buffer_path
   end
 
-  class MockResponse
-    attr_reader :data
-
-    def initialize(data)
-      @data = data
-    end
-  end
-
+  # rr's stub()/mock() return a double definition, not the object they were
+  # given, so a definition has to be applied to an object that is kept in a
+  # variable and the variable itself handed on. Passing the return value of
+  # stub()/mock() to the plugin leaves it calling methods on a definition,
+  # where every call quietly produces another double and nothing is checked.
   def setup_mocks(exists_return = false)
-    @s3_client = stub(Aws::S3::Client.new(stub_responses: true))
-    stub(@s3_client).config { OpenStruct.new({region: "us-east-1"}) }
-    # aws-sdk-s3 calls Client#put_object inside Object#put
-    mock(@s3_client).put_object(anything).at_least(0) { MockResponse.new({}) }
+    @s3_client = Aws::S3::Client.new(stub_responses: true,
+                                     region: "us-east-1",
+                                     credentials: Aws::Credentials.new("test_key_id", "test_secret"))
     mock(Aws::S3::Client).new(anything).at_least(0) { @s3_client }
-    @s3_resource = mock(Aws::S3::Resource.new(client: @s3_client))
+    @s3_resource = Aws::S3::Resource.new(client: @s3_client)
     mock(Aws::S3::Resource).new(client: @s3_client) { @s3_resource }
-    @s3_bucket = mock(Aws::S3::Bucket.new(name: "test",
-                                          client: @s3_client))
-    @s3_bucket.exists? { exists_return }
-    @s3_object = mock(Aws::S3::Object.new(bucket_name: "test_bucket",
-                                          key: "test",
-                                          client: @s3_client))
-    @s3_object.exists?.at_least(0) { false }
-    @s3_bucket.object(anything).at_least(0) { @s3_object }
-    @s3_resource.bucket(anything) { @s3_bucket }
+    @s3_bucket = Aws::S3::Bucket.new(name: "test",
+                                     client: @s3_client)
+    stub(@s3_bucket).exists? { exists_return }
+    @s3_object = Aws::S3::Object.new(bucket_name: "test_bucket",
+                                     key: "test",
+                                     client: @s3_client)
+    stub(@s3_object).exists? { false }
+    stub(@s3_bucket).object(anything) { @s3_object }
+    stub(@s3_resource).bucket(anything) { @s3_bucket }
   end
 
   def setup_s3_object_mocks(params = {})
-    s3path = params[:s3path] || "log/events/ts=20110102-13/events_0-#{Socket.gethostname}.gz"
     s3_local_file_path = params[:s3_local_file_path] || "/tmp/s3-test.txt"
 
-    # Assert content of event logs which are being sent to S3
-    s3obj = stub(Aws::S3::Object.new(bucket_name: "test_bucket",
-                                     key: "test",
-                                     client: @s3_client))
-    s3obj.exists? { false }
+    # Assert content of event logs which are being sent to S3. The put is a
+    # mock, not a stub, so a chunk that never reaches S3 fails the test.
+    s3obj = Aws::S3::Object.new(bucket_name: "test_bucket",
+                                key: "test",
+                                client: @s3_client)
+    stub(s3obj).exists? { false }
 
     tempfile = File.new(s3_local_file_path, "w")
     stub(Tempfile).new("s3-") { tempfile }
-    s3obj.put(body: tempfile,
-              content_type: "application/x-gzip",
-              storage_class: "STANDARD")
+    mock(s3obj).put(anything).at_least(1)
 
-    @s3_bucket.object(s3path) { s3obj }
+    stub(@s3_bucket).object(anything) { s3obj }
   end
 
   def setup_mocks_hardened_policy()
-    @s3_client = stub(Aws::S3::Client.new(:stub_responses => true))
-    stub(@s3_client).config { OpenStruct.new({region: "us-east-1"}) }
-    mock(@s3_client).put_object(anything).at_least(0) { MockResponse.new({}) }
+    @s3_client = Aws::S3::Client.new(:stub_responses => true,
+                                     :region => "us-east-1",
+                                     :credentials => Aws::Credentials.new("test_key_id", "test_secret"))
     mock(Aws::S3::Client).new(anything).at_least(0) { @s3_client }
-    @s3_resource = mock(Aws::S3::Resource.new(:client => @s3_client))
+    @s3_resource = Aws::S3::Resource.new(:client => @s3_client)
     mock(Aws::S3::Resource).new(:client => @s3_client) { @s3_resource }
-    @s3_bucket = mock(Aws::S3::Bucket.new(:name => "test",
-                                          :client => @s3_client))
-    @s3_object = mock(Aws::S3::Object.new(:bucket_name => "test_bucket",
-                                          :key => "test",
-                                          :client => @s3_client))
-    @s3_bucket.object(anything).at_least(0) { @s3_object }
-    @s3_resource.bucket(anything) { @s3_bucket }
+    @s3_bucket = Aws::S3::Bucket.new(:name => "test",
+                                     :client => @s3_client)
+    @s3_object = Aws::S3::Object.new(:bucket_name => "test_bucket",
+                                     :key => "test",
+                                     :client => @s3_client)
+    stub(@s3_bucket).object(anything) { @s3_object }
+    stub(@s3_resource).bucket(anything) { @s3_bucket }
   end
 
   def setup_s3_object_mocks_hardened_policy(params = {})
     s3_local_file_path = params[:s3_local_file_path] || "/tmp/s3-test.txt"
 
     # Assert content of event logs which are being sent to S3
-    s3obj = stub(Aws::S3::Object.new(:bucket_name => "test_bucket",
-                                     :key => "test",
-                                     :client => @s3_client))
+    s3obj = Aws::S3::Object.new(:bucket_name => "test_bucket",
+                                :key => "test",
+                                :client => @s3_client)
+    stub(s3obj).exists? { false }
 
     tempfile = File.new(s3_local_file_path, "w")
     stub(Tempfile).new("s3-") { tempfile }
-    s3obj.put(:body => tempfile,
-              :content_type => "application/x-gzip",
-              :storage_class => "STANDARD")
+    mock(s3obj).put(anything).at_least(1)
+    stub(@s3_bucket).object(anything) { s3obj }
   end
 
   def test_auto_create_bucket_false_with_non_existence_bucket
